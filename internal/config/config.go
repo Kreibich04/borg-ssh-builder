@@ -62,23 +62,70 @@ type Key struct {
 // the rest are metacharacters the login shell acts on.
 const shellUnsafe = "\"\\'`$;&|<>()[]{}*?!#~"
 
+// CheckCommandArg reports whether s can be one argument of the forced command.
+//
+// This is the single definition of what may reach `command="..."`, shared with
+// the importer so a deployed file can never be turned into a config that Load
+// would reject. sshd runs a forced command through the user's login shell, so
+// shell metacharacters are live code there, and whitespace silently splits one
+// value into two arguments.
+func CheckCommandArg(s string) error {
+	if i := strings.IndexAny(s, shellUnsafe); i >= 0 {
+		return fmt.Errorf("%q contains %q, which the login shell would interpret; "+
+			"a forced command cannot quote it", s, s[i])
+	}
+	if strings.IndexFunc(s, unicode.IsSpace) >= 0 {
+		return fmt.Errorf("%q contains whitespace, which would split it into separate "+
+			"arguments; use one list entry per argument", s)
+	}
+	return nil
+}
+
+// CheckRepoPath reports whether a repository path is usable as the argument of
+// --restrict-to-repository.
+//
+// A ".." segment is refused rather than resolved: this runs on the client, and
+// only the server knows whether a path component is a symlink, so collapsing
+// "link/../r" here could name a different repository than the server would.
+func CheckRepoPath(p string) error {
+	if err := CheckCommandArg(p); err != nil {
+		return err
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return fmt.Errorf("%q contains a %q segment, which this tool will not resolve: "+
+				"only the server knows whether a component is a symlink, so write the path out in full", p, "..")
+		}
+	}
+	return nil
+}
+
 // keyOptionsDefault is applied when the config omits key_options entirely;
 // an explicit empty list means "command= only" (OpenSSH < 7.2, undocumented on
 // Hetzner Storage Box).
 var keyOptionsDefault = []string{"restrict"}
 
 func Load(path string) (*Config, error) {
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	cfg, err := Decode(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
 
+// Decode parses and validates a config that is already in memory. The importer
+// uses it to load its own output, which is what proves the generated config is
+// one Load would accept.
+func Decode(data []byte) (*Config, error) {
 	cfg := &Config{KeyOptions: nil}
-	dec := yaml.NewDecoder(f)
+	dec := yaml.NewDecoder(strings.NewReader(string(data)))
 	dec.KnownFields(true)
 	if err := dec.Decode(cfg); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, err
 	}
 	if cfg.KeyOptions == nil {
 		cfg.KeyOptions = keyOptionsDefault
@@ -102,22 +149,15 @@ func (c *Config) validate() error {
 	var errs []error
 	fail := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
 
-	// Anything interpolated into command="..." must not be able to break out of
-	// it. sshd runs a forced command through the user's login shell, so shell
-	// metacharacters are live code, and whitespace silently splits one value
-	// into two arguments.
 	checkArg := func(what, s string) {
-		if i := strings.IndexAny(s, shellUnsafe); i >= 0 {
-			fail("%s: %q contains %q, which the login shell would interpret; "+
-				"a forced command cannot quote it", what, s, s[i])
-		}
-		if i := strings.IndexFunc(s, unicode.IsSpace); i >= 0 {
-			fail("%s: %q contains whitespace, which would split it into separate "+
-				"arguments; use one list entry per argument", what, s)
+		if err := CheckCommandArg(s); err != nil {
+			fail("%s: %w", what, err)
 		}
 	}
 	checkArg("borg_path", c.BorgPath)
-	checkArg("server.base_path", c.Server.BasePath)
+	if err := CheckRepoPath(c.Server.BasePath); err != nil {
+		fail("server.base_path: %w", err)
+	}
 	// key_options are authorized_keys options rather than shell arguments, so
 	// they follow a different grammar and get checked against it instead.
 	for _, err := range checkKeyOptions(c.KeyOptions) {
@@ -136,11 +176,15 @@ func (c *Config) validate() error {
 		if r.Path == "" {
 			r.Path = r.Name
 		}
+		// Checked before joining, because path.Join would collapse a ".."
+		// segment and hide it from CheckRepoPath.
+		if err := CheckRepoPath(r.Path); err != nil {
+			fail("repository %q path: %w", r.Name, err)
+		}
 		r.Path = resolvePath(c.Server.BasePath, r.Path)
 		if !strings.HasPrefix(r.Path, "/") && !strings.HasPrefix(r.Path, "./") {
 			fail("repository %q: path %q must be absolute or ./relative, or set server.base_path", r.Name, r.Path)
 		}
-		checkArg("repository "+r.Name+" path", r.Path)
 		checkArg("repository "+r.Name+" borg_path", r.BorgPath)
 		if r.BorgPath == "" {
 			r.BorgPath = c.BorgPath

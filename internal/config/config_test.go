@@ -190,6 +190,24 @@ keys: [{comment: a, key: "` + keyA + `", role: full, repository: r}]`,
 			"use one list entry per argument",
 		},
 		{
+			// Only the server resolves symlinks, so collapsing "link/../r" here
+			// could name a different repository than the one it restricts to.
+			"parent segment in a repository path",
+			`server: {base_path: /home}
+repositories: [{name: r, path: "link/../r"}]
+roles: [{name: full}]
+keys: [{comment: a, key: "` + keyA + `", role: full, repository: r}]`,
+			`contains a ".." segment`,
+		},
+		{
+			"parent segment in base_path",
+			`server: {base_path: /home/../srv}
+repositories: [{name: r, path: r}]
+roles: [{name: full}]
+keys: [{comment: a, key: "` + keyA + `", role: full, repository: r}]`,
+			`contains a ".." segment`,
+		},
+		{
 			"relative path without ./",
 			`repositories: [{name: r, path: srv/r}]
 roles: [{name: full}]

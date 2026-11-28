@@ -30,8 +30,12 @@ func (e Entry) String() string {
 	return line
 }
 
+// Fingerprint identifies the key in reports, where printing the whole blob
+// would bury everything else.
+func (e Entry) Fingerprint() string { return ssh.FingerprintSHA256(e.Pub) }
+
 func (e Entry) label() string {
-	label := ssh.FingerprintSHA256(e.Pub)
+	label := e.Fingerprint()
 	if e.Comment != "" {
 		label += "  " + e.Comment
 	}

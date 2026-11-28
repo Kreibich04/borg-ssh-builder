@@ -9,7 +9,10 @@ import (
 	"github.com/Kreibich04/borg-ssh-builder/internal/config"
 )
 
-const keyA = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJE0YRsPT7nrvBmkz+FaVsf+/oTGs33DwtYvrehRsAJN"
+const (
+	keyA = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJE0YRsPT7nrvBmkz+FaVsf+/oTGs33DwtYvrehRsAJN"
+	keyB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBISRCsEzxHa/PecnPjVyM8xQb6Ks2+7iSpj9FY2sDvn"
+)
 
 func loadConfig(t *testing.T, yaml string) *config.Config {
 	t.Helper()
@@ -117,4 +120,74 @@ keys: [{comment: a, key: "`+keyA+`", role: full, repository: r}]
 	if strings.Contains(string(data), "stale") {
 		t.Error("the old contents survived")
 	}
+}
+
+// verifyImport is the check that replaced trusting each import parsing rule
+// separately: it loads the generated config and renders it back, so any key
+// whose meaning changed on the way through shows up as drift.
+func TestVerifyImport(t *testing.T) {
+	deployed := `command="borg serve --restrict-to-repository /home/r/repository --append-only" ` + keyA + " r\n"
+
+	t.Run("a faithful import reports nothing", func(t *testing.T) {
+		generated := []byte(`
+server: {base_path: /home}
+key_options: []
+repositories: [{name: r, path: r/repository}]
+roles: [{name: append-only, options: ["--append-only"]}]
+keys: [{comment: r, key: "` + keyA + `", role: append-only, repository: r}]
+`)
+		drift, err := verifyImport(deployed, generated)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(drift) != 0 {
+			t.Errorf("want no drift, got %v", drift)
+		}
+	})
+
+	t.Run("a changed restriction is drift", func(t *testing.T) {
+		// Same key, but pointed at a different repository than the source.
+		generated := []byte(`
+server: {base_path: /home}
+key_options: []
+repositories: [{name: r, path: other/repository}]
+roles: [{name: append-only, options: ["--append-only"]}]
+keys: [{comment: r, key: "` + keyA + `", role: append-only, repository: r}]
+`)
+		drift, err := verifyImport(deployed, generated)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(drift) != 1 || !strings.Contains(drift[0], "different options") {
+			t.Fatalf("want one options drift, got %v", drift)
+		}
+		if !strings.Contains(drift[0], "other/repository") {
+			t.Errorf("the drift should name the restriction it would deploy: %q", drift[0])
+		}
+	})
+
+	t.Run("a config that does not load is an error", func(t *testing.T) {
+		if _, err := verifyImport(deployed, []byte("repositories: [{name: r, path: \"/srv/$USER\"}]\n")); err == nil {
+			t.Error("want an error for a config import could not have loaded")
+		}
+	})
+
+	t.Run("keys left out are not drift", func(t *testing.T) {
+		// The source holds a key the config deliberately omits.
+		twoKeys := deployed + keyB + " admin\n"
+		generated := []byte(`
+server: {base_path: /home}
+key_options: []
+repositories: [{name: r, path: r/repository}]
+roles: [{name: append-only, options: ["--append-only"]}]
+keys: [{comment: r, key: "` + keyA + `", role: append-only, repository: r}]
+`)
+		drift, err := verifyImport(twoKeys, generated)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(drift) != 0 {
+			t.Errorf("a skipped key is reported by Import, not as drift: %v", drift)
+		}
+	})
 }

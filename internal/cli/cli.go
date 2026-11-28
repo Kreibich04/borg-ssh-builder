@@ -17,6 +17,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// Version is the CLI version reported by --version. It is overridden at
+// build time via -ldflags "-X main.version=...".
+var Version = "dev"
+
 // Execute runs the command named on the command line.
 func Execute() error {
 	return newRootCmd().Execute()
@@ -24,9 +28,11 @@ func Execute() error {
 
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:          "borg-ssh-builder",
-		Short:        "Build and deploy a Borg-restricted SSH authorized_keys file from a config file",
-		SilenceUsage: true,
+		Use:           "borg-ssh-builder",
+		Short:         "Build and deploy a Borg-restricted SSH authorized_keys file from a config file",
+		Version:       Version,
+		SilenceUsage:  true,
+		SilenceErrors: true,
 	}
 	root.AddCommand(generateCmd(), validateCmd(), validateRemoteCmd(), pushCmd(), importCmd())
 	return root
@@ -218,12 +224,16 @@ func importCmd() *cobra.Command {
 
 		cfg, warnings := authkeys.Import(data, *basePath)
 		applySourceServer(cfg, source)
-		for _, w := range warnings {
-			fmt.Fprintln(cmd.ErrOrStderr(), "warning:", w)
-		}
 		yml, err := yaml.Marshal(cfg)
 		if err != nil {
 			return err
+		}
+		drift, err := verifyImport(data, yml)
+		if err != nil {
+			return err
+		}
+		for _, w := range append(warnings, drift...) {
+			fmt.Fprintln(cmd.ErrOrStderr(), "warning:", w)
 		}
 		if *out == "" {
 			fmt.Fprint(cmd.OutOrStdout(), string(yml))
@@ -232,6 +242,43 @@ func importCmd() *cobra.Command {
 		return os.WriteFile(*out, yml, 0o644)
 	}
 	return cmd
+}
+
+// verifyImport loads the config an import just produced and renders it back,
+// then compares that against the file it came from.
+//
+// This is the check that keeps import honest, instead of trusting each parsing
+// rule separately: a config that will not load is a bug, and any key that comes
+// out carrying a different restriction or comment than it went in with is
+// reported. Keys deliberately left out simply do not come back, which is why
+// only additions and changes count as drift.
+func verifyImport(deployed string, generated []byte) ([]string, error) {
+	cfg, err := config.Decode(generated)
+	if err != nil {
+		return nil, fmt.Errorf("import produced a config that does not load, which is a bug: %w", err)
+	}
+
+	rendered, bad := authkeys.Parse(authkeys.Render(cfg))
+	if len(bad) > 0 {
+		return nil, fmt.Errorf("import produced a config that renders an unusable line %d: %s",
+			bad[0].Line, bad[0].Why)
+	}
+	source, _ := authkeys.Parse(deployed)
+
+	var drift []string
+	report := authkeys.Diff(rendered, source, nil)
+	for _, e := range report.Missing {
+		drift = append(drift, fmt.Sprintf("import invented a key not in the source file: %s", e.Fingerprint()))
+	}
+	for _, ch := range report.Options {
+		drift = append(drift, fmt.Sprintf("line %d would be deployed with different options: %q, was %q",
+			ch.Got.Line, strings.Join(ch.Want.Options, ","), strings.Join(ch.Got.Options, ",")))
+	}
+	for _, ch := range report.Comments {
+		drift = append(drift, fmt.Sprintf("line %d would be deployed with a different comment: %q, was %q",
+			ch.Got.Line, ch.Want.Comment, ch.Got.Comment))
+	}
+	return drift, nil
 }
 
 // applySourceServer copies the connection settings of the server an import read

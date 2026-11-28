@@ -21,10 +21,24 @@ func TestImportRejectsUnrepresentableCommands(t *testing.T) {
 			"--restrict-to-path is not supported",
 		},
 		{
-			// strings.Fields would split this into "/srv/my" plus a bogus flag.
+			// strings.Fields would split this into "/srv/my" plus a bogus flag;
+			// the shared gate refuses the quote either way.
 			"shell-quoted path",
 			`borg serve --restrict-to-repository '/srv/my repo'`,
-			"shell quoting",
+			"which the login shell would interpret",
+		},
+		{
+			// Previously imported as a literal $USER, producing a config that
+			// validate then rejected.
+			"shell metacharacter in the path",
+			`borg serve --restrict-to-repository /srv/$USER`,
+			"which the login shell would interpret",
+		},
+		{
+			// Only the server knows whether a component is a symlink.
+			"parent segment in the path",
+			`borg serve --restrict-to-repository /home/link/../r`,
+			`contains a ".." segment`,
 		},
 		{
 			"two restrictions",
@@ -194,4 +208,25 @@ func TestImportDistinguishesRepeatedKeys(t *testing.T) {
 			t.Errorf("must not claim sshd ignores it: %q", warn[0])
 		}
 	})
+}
+
+// A key claimed by an entry that was then skipped must not block a later entry
+// that this tool can actually represent.
+func TestImportSkippedEntryDoesNotClaimTheKey(t *testing.T) {
+	file := `command="borg serve --restrict-to-path /home" ` + keyA + " first\n" +
+		`command="borg serve --restrict-to-repository /srv/a" ` + keyA + " second\n"
+
+	cfg, warn := Import(file, "")
+
+	if len(cfg.Keys) != 1 {
+		t.Fatalf("the representable second entry must be imported, got %d keys: %v", len(cfg.Keys), warn)
+	}
+	if cfg.Keys[0].Comment != "second" {
+		t.Errorf("wrong entry imported: %+v", cfg.Keys[0])
+	}
+	for _, w := range warn {
+		if strings.Contains(w, "same key as line") {
+			t.Errorf("line 1 never landed, so line 2 is not a duplicate of it: %q", w)
+		}
+	}
 }

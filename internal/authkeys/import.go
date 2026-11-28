@@ -30,6 +30,9 @@ func Import(data, basePath string) (*config.Config, []string) {
 	byKey := map[string]Entry{} // key blob -> the entry that claimed it
 
 	for _, e := range entries {
+		// Registration happens only once an entry is actually imported, further
+		// down: a key claimed by an entry that was then skipped would make a
+		// usable later line look like a duplicate of something that never landed.
 		if prev, dup := seen[e.id()]; dup {
 			// Only a repeat with the same options is certainly dead: sshd walks the
 			// lines in order and takes the first whose options also pass, so an
@@ -43,14 +46,13 @@ func Import(data, basePath string) (*config.Config, []string) {
 			}
 			continue
 		}
-		seen[e.id()] = e.Line
-		byKey[e.id()] = e
 
 		key := config.Key{Comment: e.Comment, Key: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(e.Pub)))}
 
 		if len(e.Options) == 0 {
 			key.Role = roleFor(cfg, roles, taken, nil, true)
 			cfg.Keys = append(cfg.Keys, key)
+			seen[e.id()], byKey[e.id()] = e.Line, e
 			continue
 		}
 
@@ -70,8 +72,6 @@ func Import(data, basePath string) (*config.Config, []string) {
 			warn = append(warn, fmt.Sprintf("line %d skipped: key options %q differ from %q, and the config "+
 				"holds one set for every key; align them on the server or split the config",
 				e.Line, strings.Join(opts, ","), strings.Join(keyOptions, ",")))
-			delete(seen, e.id())
-			delete(byKey, e.id())
 			continue
 		}
 
@@ -92,6 +92,7 @@ func Import(data, basePath string) (*config.Config, []string) {
 		key.Repository = name
 		key.Role = roleFor(cfg, roles, taken, flags, false)
 		cfg.Keys = append(cfg.Keys, key)
+		seen[e.id()], byKey[e.id()] = e.Line, e
 	}
 
 	cfg.KeyOptions = keyOptions
@@ -104,12 +105,10 @@ func Import(data, basePath string) (*config.Config, []string) {
 //
 // It splits on whitespace, which is how these commands are written in practice
 // and all this tool can render, so a command using shell quoting or escaping is
-// rejected rather than mis-split into the wrong path.
+// rejected rather than mis-split into the wrong path. Every piece it keeps is
+// then put through config's gate, so an import can never produce a config that
+// Load would turn around and reject.
 func parseForcedCommand(cmd string) (borg, repoPath string, flags []string, err error) {
-	if i := strings.IndexAny(cmd, "'\"\\"); i >= 0 {
-		return "", "", nil, fmt.Errorf("forced command uses shell quoting (%q), which cannot be "+
-			"represented in the config: %q", cmd[i], cmd)
-	}
 	fields := strings.Fields(cmd)
 	if len(fields) < 2 || fields[1] != "serve" {
 		return "", "", nil, fmt.Errorf("not a `borg serve` forced command: %q", cmd)
@@ -155,6 +154,20 @@ func parseForcedCommand(cmd string) (borg, repoPath string, flags []string, err 
 	}
 	if repoPath == "" {
 		return "", "", nil, fmt.Errorf("no --restrict-to-repository, so this key reaches every repo: %q", cmd)
+	}
+
+	// One gate, shared with validation: whatever this returns has to survive
+	// being rendered back into a forced command.
+	if err := config.CheckCommandArg(borg); err != nil {
+		return "", "", nil, fmt.Errorf("borg binary %w", err)
+	}
+	if err := config.CheckRepoPath(repoPath); err != nil {
+		return "", "", nil, fmt.Errorf("repository path %w", err)
+	}
+	for _, f := range flags {
+		if err := config.CheckCommandArg(f); err != nil {
+			return "", "", nil, fmt.Errorf("option %w", err)
+		}
 	}
 	return borg, repoPath, flags, nil
 }
@@ -219,15 +232,18 @@ func repoName(p string) string {
 }
 
 // relativeTo strips base from p so the result can be stored relative to
-// server.base_path. The stripped remainder is cleaned, because config treats a
-// leading "./" as independent of base_path: returning "./r" for "/home/./r"
-// would turn a restriction on /home/r into one on ./r in the login home.
+// server.base_path.
+//
+// Only "." segments are cleaned away, and only because config reads a leading
+// "./" as independent of base_path, so a stripped "/home/./r" must not come
+// back as "./r". Paths with ".." never reach here: CheckRepoPath refuses them
+// rather than let a lexical rewrite point a key at another repository.
 func relativeTo(base, p string) string {
 	if base == "" {
 		return p
 	}
 	rel := strings.TrimPrefix(path.Clean(p), path.Clean(base)+"/")
-	if rel == path.Clean(p) || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, "..") {
+	if rel == path.Clean(p) || strings.HasPrefix(rel, "/") {
 		return p // outside base_path: keep it as it was
 	}
 	return rel
