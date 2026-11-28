@@ -3,13 +3,19 @@
 package main
 
 import (
+	"fmt"
 	"os"
 
 	"github.com/Kreibich04/borg-ssh-builder/internal/cli"
 )
 
+// version is set at build time via -ldflags "-X main.version=...".
+var version = "dev"
+
 func main() {
+	cli.Version = version
 	if err := cli.Execute(); err != nil {
-		os.Exit(1) // cobra has already printed the error
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 }

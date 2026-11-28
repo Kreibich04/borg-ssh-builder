@@ -17,6 +17,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// Version is the CLI version reported by --version. It is overridden at
+// build time via -ldflags "-X main.version=...".
+var Version = "dev"
+
 // Execute runs the command named on the command line.
 func Execute() error {
 	return newRootCmd().Execute()
@@ -24,9 +28,11 @@ func Execute() error {
 
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:          "borg-ssh-builder",
-		Short:        "Build and deploy a Borg-restricted SSH authorized_keys file from a config file",
-		SilenceUsage: true,
+		Use:           "borg-ssh-builder",
+		Short:         "Build and deploy a Borg-restricted SSH authorized_keys file from a config file",
+		Version:       Version,
+		SilenceUsage:  true,
+		SilenceErrors: true,
 	}
 	root.AddCommand(generateCmd(), validateCmd(), validateRemoteCmd(), pushCmd(), importCmd())
 	return root
