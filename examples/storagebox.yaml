@@ -1,0 +1,41 @@
+# Hetzner Storage Box. Upload to port 23 only; see README.
+#
+# Paths are relative to the account's home and match the client URL
+# ssh://u123456@u123456.your-storagebox.de:23/./borg/laptop
+# borg_path must match the borg version each repo was created with:
+# borg (= 1.2, Hetzner's default), borg-1.1, borg-1.4. No borg 2 there.
+
+server:
+  host: u123456.your-storagebox.de
+  port: 23                # port 22 ignores forced commands entirely
+  user: u123456
+  base_path: .            # paths are relative to the account home
+
+borg_path: borg-1.4
+
+# Hetzner documents only command=; drop "restrict" if the box ever refuses the key.
+key_options: ["restrict"]
+
+repositories:
+  - name: laptop
+    path: borg/laptop
+  - name: ci
+    path: borg/ci
+    borg_path: borg-1.1
+
+roles:
+  - name: append-only
+    options: ["--append-only"]
+  - name: quota
+    options: ["--append-only", "--storage-quota", "50G"]
+
+keys:
+  - comment: laptop@example
+    key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJE0YRsPT7nrvBmkz+FaVsf+/oTGs33DwtYvrehRsAJN"
+    role: append-only
+    repository: laptop
+
+  - comment: ci@example
+    key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFuQHWm6sIjimHBY1+vDW+53RDW/ixJuFGZqBaQZSRx7"
+    role: quota
+    repository: ci

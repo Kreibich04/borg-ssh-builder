@@ -1,0 +1,34 @@
+# Own Linux box running sshd: absolute paths, "restrict" (OpenSSH >= 7.2).
+
+server:
+  host: borg.example.com
+  user: backup
+
+repositories:
+  - name: laptop
+    path: /srv/borg/laptop
+  - name: nas
+    path: /srv/borg/nas
+
+roles:
+  - name: append-only
+    options: ["--append-only"]
+  - name: full
+    options: []
+  - name: admin
+    unrestricted: true
+
+keys:
+  - comment: laptop@example
+    key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJE0YRsPT7nrvBmkz+FaVsf+/oTGs33DwtYvrehRsAJN"
+    role: append-only
+    repository: laptop
+
+  - comment: nas@example
+    key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBISRCsEzxHa/PecnPjVyM8xQb6Ks2+7iSpj9FY2sDvn"
+    role: full
+    repository: nas
+
+  - comment: admin@example
+    key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIk0UEQHHwDlZwQJVXmNiYin037ZsWl3GHA0MsXv71u8"
+    role: admin

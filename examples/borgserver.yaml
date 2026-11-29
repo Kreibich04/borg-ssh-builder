@@ -1,0 +1,41 @@
+# A borg server where every account has its own repository under /home.
+# Matches a file written before this tool existed: no key options at all.
+
+server:
+  host: borg.example.com
+  port: 22
+  user: backup
+  base_path: /home
+  # authorized_keys: .ssh/authorized_keys   # the default
+
+# This server's deployed file carries no options, so declare that explicitly:
+# an empty list means command= only. Delete this line to harden every key with
+# "restrict" on the next push (OpenSSH >= 7.2).
+key_options: []
+
+repositories:
+  - name: web354
+    path: web354/repository
+  - name: web206
+    path: web206/repository
+
+roles:
+  - name: append-only
+    options: ["--append-only"]
+  - name: admin
+    unrestricted: true
+
+keys:
+  - comment: web354
+    key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJE0YRsPT7nrvBmkz+FaVsf+/oTGs33DwtYvrehRsAJN"
+    role: append-only
+    repository: web354
+
+  - comment: web206
+    key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBISRCsEzxHa/PecnPjVyM8xQb6Ks2+7iSpj9FY2sDvn"
+    role: append-only
+    repository: web206
+
+  - comment: kilian@starfish
+    key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIk0UEQHHwDlZwQJVXmNiYin037ZsWl3GHA0MsXv71u8"
+    role: admin
