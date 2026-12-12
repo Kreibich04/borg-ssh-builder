@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"strings"
 
 	"github.com/Kreibich04/borg-ssh-builder/internal/authkeys"
@@ -124,16 +125,18 @@ func pushCmd() *cobra.Command {
 	}
 	load := configFlag(cmd)
 	force := cmd.Flags().BoolP("force", "f", false, "do not ask for confirmation")
+	mkdir := cmd.Flags().Bool("mkdir", false, "create the parent directory of every repository on the server")
+	dry := cmd.Flags().Bool("dry-run", false, "report what would change; write nothing")
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 		cfg, err := load()
 		if err != nil {
 			return err
 		}
-		if len(cfg.Keys) == 0 && !*force {
+		if len(cfg.Keys) == 0 && !*force && !*dry {
 			return errors.New("the config has no keys: pushing would remove every key from the server (--force to do it anyway)")
 		}
 		// Fail before touching the network: there is nobody to answer the prompt.
-		if !*force {
+		if !*force && !*dry {
 			if err := requireTTY(); err != nil {
 				return err
 			}
@@ -146,25 +149,60 @@ func pushCmd() *cobra.Command {
 		defer server.Close()
 
 		out := cmd.OutOrStdout()
+		var dirs []string
+		if *mkdir {
+			if dirs, err = missingDirs(server, cfg); err != nil {
+				return err
+			}
+			if len(dirs) > 0 {
+				fmt.Fprintf(out, "missing directories (%d)\n", len(dirs))
+				for _, d := range dirs {
+					fmt.Fprintf(out, "  + %s\n", d)
+				}
+			}
+		}
+
 		report, got, err := compareWith(cfg, server)
 		if err != nil {
 			return err
 		}
 		fmt.Fprint(out, report.Format())
-		if !report.Differs() {
+		if !report.Differs() && len(dirs) == 0 {
 			return nil
 		}
 		if onServer := len(got) - len(report.Duplicate); onServer > 0 && len(report.Extra) == onServer {
 			fmt.Fprintf(out, "\nwarning: none of the %d keys currently on the server survive this push\n", onServer)
 		}
+
+		var todo []string
+		if len(dirs) > 0 {
+			todo = append(todo, fmt.Sprintf("create %d directories", len(dirs)))
+		}
+		if report.Differs() {
+			todo = append(todo, fmt.Sprintf("push to %s:%s", cfg.Server.Host, cfg.Server.AuthorizedKeys))
+		}
+		if *dry {
+			fmt.Fprintf(out, "dry run: nothing changed; would %s\n", strings.Join(todo, " and "))
+			return nil
+		}
 		if !*force {
-			ok, err := confirm(out, fmt.Sprintf("push to %s:%s?", cfg.Server.Host, cfg.Server.AuthorizedKeys))
+			ok, err := confirm(out, strings.Join(todo, " and ")+"?")
 			if err != nil {
 				return err
 			}
 			if !ok {
 				return errors.New("cancelled")
 			}
+		}
+
+		for _, d := range dirs {
+			if _, err := server.Mkdir(d); err != nil {
+				return fmt.Errorf("mkdir %s: %w", d, err)
+			}
+			fmt.Fprintf(out, "created %s\n", d)
+		}
+		if !report.Differs() {
+			return nil
 		}
 
 		if err := server.Write(authkeys.Render(cfg)); err != nil {
@@ -291,6 +329,30 @@ func applySourceServer(cfg *config.Config, source config.Server) {
 	base := cfg.Server.BasePath
 	cfg.Server = source
 	cfg.Server.BasePath = base
+}
+
+// missingDirs returns the parent directory of every repository that is absent
+// on the server, in config order and without repeats. Only the parent: `borg
+// init` creates the repository directory itself, and refuses one that already
+// holds anything.
+func missingDirs(server *remote.Remote, cfg *config.Config) ([]string, error) {
+	var dirs []string
+	seen := map[string]bool{}
+	for _, repo := range cfg.Repositories {
+		parent := path.Dir(repo.Path)
+		if seen[parent] {
+			continue
+		}
+		seen[parent] = true
+		exists, err := server.Exists(parent)
+		if err != nil {
+			return nil, fmt.Errorf("repository %q: %w", repo.Name, err)
+		}
+		if !exists {
+			dirs = append(dirs, parent)
+		}
+	}
+	return dirs, nil
 }
 
 func compare(cfg *config.Config) (authkeys.Report, []authkeys.Entry, error) {
