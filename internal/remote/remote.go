@@ -96,6 +96,28 @@ func (r *Remote) Read() (string, error) {
 	return string(data), err
 }
 
+// Exists reports whether path is present on the server.
+func (r *Remote) Exists(path string) (bool, error) {
+	_, err := r.sftp.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Mkdir creates a directory and any missing parent, reporting whether it was
+// absent. An existing path is left alone, mode included: only a directory this
+// call creates gets 0700.
+func (r *Remote) Mkdir(path string) (bool, error) {
+	if exists, err := r.Exists(path); exists || err != nil {
+		return false, err
+	}
+	if err := r.sftp.MkdirAll(path); err != nil {
+		return false, err
+	}
+	return true, r.sftp.Chmod(path, 0o700)
+}
+
 // Write replaces the remote authorized_keys without ever truncating the live
 // file: it uploads a sibling and renames it over the original. Writing in place
 // would leave a half-written key file if the connection died, locking out the
